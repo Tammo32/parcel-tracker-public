@@ -29,7 +29,7 @@ Your Home Assistant automation receives JSON in one of these two shapes:
 
 `eta_from` and `eta_to` are `YYYY-MM-DD`, or empty strings when the email gives no estimate.
 
-The Home Assistant side (a webhook-triggered automation that adds the parcel to 17TRACK) is not included in this repo. Build it to suit your own setup.
+The Home Assistant side is in [`home-assistant/`](home-assistant/): a ready-made package with the webhook automation, 17TRACK delivery alerts, a parcel list with delivery estimates, and optional dashboard pinning.
 
 ## Setup
 
@@ -37,10 +37,11 @@ The Home Assistant side (a webhook-triggered automation that adds the parcel to 
 2. **Add the code.** Replace the contents of `Code.gs` with this repo's `Code.gs`.
 3. **Add the manifest.** Open **Project Settings** (⚙️), tick **Show "appsscript.json" manifest file in editor**, then replace `appsscript.json` with this repo's version. Change `timeZone` to your own [time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). It's used when reading dates like "tomorrow" in delivery estimates.
 4. **Fill in your settings.** At the top of `Code.gs`, edit the "Your settings" part of `CONFIG` (see [Configuration](#configuration)).
-5. **Add the webhook URL.** In **Project Settings → Script Properties**, add a property named `HA_WEBHOOK_URL` whose value is your Home Assistant webhook URL. Keep it out of the code: anyone with the URL can post to your webhook.
-6. **Authorise and dry-run.** Select `testExtract` in the function dropdown and click **Run**. Google will ask you to authorise the script. Because it's your own unverified script, you'll see a "Google hasn't verified this app" screen: click **Advanced → Go to (project name)** and allow it. `testExtract` then logs what it *would* send for your recent shipping emails, without sending anything.
-7. **Test the webhook (optional).** Run `testWebhook`. It posts `TEST_TRACKING_NUMBER` to Home Assistant. Use a number that's already in 17TRACK so nothing new is added.
-8. **Install the trigger.** Run `installTrigger` once. It creates a time-driven trigger that runs `run()` every 15 minutes, and removes any older `run` trigger first, so re-running it is safe. You can see it under **Triggers** (⏰).
+5. **Set up the Home Assistant side** by following [`home-assistant/README.md`](home-assistant/README.md).
+6. **Add the webhook URL.** In **Project Settings → Script Properties**, add a property named `HA_WEBHOOK_URL` whose value is your Home Assistant webhook URL. Keep it out of the code: anyone with the URL can post to your webhook.
+7. **Authorise and dry-run.** Select `testExtract` in the function dropdown and click **Run**. Google will ask you to authorise the script. Because it's your own unverified script, you'll see a "Google hasn't verified this app" screen: click **Advanced → Go to (project name)** and allow it. `testExtract` then logs what it *would* send for your recent shipping emails, without sending anything.
+8. **Test the webhook (optional).** Run `testWebhook`. It posts `TEST_TRACKING_NUMBER` to Home Assistant. Use a number that's already in 17TRACK so nothing new is added.
+9. **Install the trigger.** Run `installTrigger` once. It creates a time-driven trigger that runs `run()` every 15 minutes, and removes any older `run` trigger first, so re-running it is safe. You can see it under **Triggers** (⏰).
 
 ### Permissions it asks for
 

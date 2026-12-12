@@ -1,0 +1,363 @@
+# Parcel Tracker: Home Assistant side
+# =====================================================================
+# A Home Assistant "package": everything in one file. It receives tracking
+# numbers from the Apps Script webhook, adds them to 17TRACK, keeps a
+# parcel list and delivery estimates, and sends exception-only alerts.
+# Setup is in home-assistant/README.md.
+#
+# Replace these before use:
+#   YOUR_17TRACK_CONFIG_ENTRY_ID  Your 17TRACK integration's config entry ID (4 places)
+#   notify.mobile_app_your_phone  Your phone's notify service (HA Companion app)
+# The webhook ID lives in secrets.yaml (see secrets.example.yaml).
+# =====================================================================
+
+input_text:
+  # Comma-separated tracking numbers you've pinned on your dashboard.
+  parcels_pinned:
+    name: Parcels Pinned
+    icon: mdi:pin
+    min: 0
+    max: 255
+
+template:
+  # Parcel list from 17TRACK: refreshed every 30 min, whenever a 17TRACK count
+  # sensor changes, and on demand via the parcels_refresh event.
+  - triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/30"
+      - trigger: state
+        entity_id:
+          - sensor.17track_not_found
+          - sensor.17track_in_transit
+          - sensor.17track_ready_to_be_picked_up
+          - sensor.17track_undelivered
+          - sensor.17track_delivered
+          - sensor.17track_alert
+          - sensor.17track_expired
+        not_to:
+          - unavailable
+          - unknown
+      - trigger: event
+        event_type: parcels_refresh
+    actions:
+      - action: seventeentrack.get_packages
+        data:
+          config_entry_id: YOUR_17TRACK_CONFIG_ENTRY_ID
+        response_variable: resp
+        continue_on_error: true
+      - variables:
+          all_pkgs: "{{ resp.packages | default([], true) if resp is defined else [] }}"
+          active: "{{ all_pkgs | rejectattr('status', 'eq', 'Delivered') | list }}"
+          # Delivered in the last 48 hours.
+          recent_delivered: >
+            {%- set ns = namespace(out=[]) -%}
+            {%- for p in all_pkgs | selectattr('status', 'eq', 'Delivered') -%}
+              {%- set t = as_datetime(p.timestamp | default('', true)) -%}
+              {%- if t and (now() - t).total_seconds() < 172800 -%}
+                {%- set ns.out = ns.out + [p] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ ns.out }}
+    sensor:
+      - name: "Parcels Active"
+        unique_id: parcels_active_17track
+        icon: mdi:package-variant-closed
+        unit_of_measurement: "parcels"
+        state: "{{ active | count }}"
+        attributes:
+          parcels: "{{ active }}"
+          recently_delivered: "{{ recent_delivered }}"
+          last_refreshed: "{{ now().isoformat() }}"
+
+  # Delivery-estimate store. 17TRACK doesn't hold the ETA from the shop's email,
+  # so it's kept here, keyed by tracking number, pruned after 45 days.
+  - triggers:
+      - trigger: event
+        event_type: parcels_set_eta
+    actions:
+      - variables:
+          merged: >-
+            {% set cur = state_attr('sensor.parcel_etas', 'etas') %}
+            {% set cur = cur if cur is mapping else {} %}
+            {% set tn = trigger.event.data.tracking_number | string | upper %}
+            {% set f = trigger.event.data.eta_from | default('', true) %}
+            {% set t = trigger.event.data.eta_to | default(f, true) %}
+            {% set cutoff = (now() - timedelta(days=45)).strftime('%Y-%m-%d') %}
+            {% set ns = namespace(d={}) %}
+            {% for k, v in cur.items() if k != tn and (v.to | default('', true)) >= cutoff %}{% set ns.d = dict(ns.d, **{k: v}) %}{% endfor %}
+            {% if f %}{% set ns.d = dict(ns.d, **{tn: {'from': f, 'to': t}}) %}{% endif %}
+            {{ ns.d }}
+    sensor:
+      - name: "Parcel ETAs"
+        unique_id: parcel_etas_store
+        icon: mdi:calendar-clock
+        state: "{{ merged | count }}"
+        attributes:
+          etas: "{{ merged }}"
+
+  # How many pinned parcels are still in the list (for dashboard gating).
+  - sensor:
+      - name: "Parcels Pinned Count"
+        unique_id: parcels_pinned_count
+        state_class: measurement
+        state: >-
+          {% set pinned = states('input_text.parcels_pinned') | upper | regex_findall('[A-Z0-9]+') %}
+          {% set a = state_attr('sensor.parcels_active','parcels') | default([], true) %}
+          {% set d = state_attr('sensor.parcels_active','recently_delivered') | default([], true) %}
+          {{ (a + d) | map(attribute='tracking_number') | map('upper') | select('in', pinned) | unique | list | count }}
+
+script:
+  parcel_toggle_pin:
+    alias: "Parcels - Toggle Pin"
+    description: >-
+      Pins or unpins a parcel on a dashboard. Takes the parcel's position in
+      sensor.parcels_active, because Mushroom card actions can't template data.
+    icon: mdi:pin
+    mode: queued
+    max: 10
+    fields:
+      slot:
+        name: Slot
+        description: Index of the parcel in sensor.parcels_active's parcels list (0-based)
+        required: true
+        selector:
+          number:
+            min: 0
+            max: 19
+            mode: box
+    sequence:
+      - variables:
+          current: "{{ states('input_text.parcels_pinned') | replace(' ', '') | upper | regex_findall('[A-Z0-9]+') }}"
+          tn: >-
+            {% set ps = state_attr('sensor.parcels_active','parcels') | default([], true) %}
+            {% set i = slot | int(-1) %}
+            {{ (ps[i].tracking_number | upper) if 0 <= i < ps | count else '' }}
+      # The parcel list changed between render and tap.
+      - if:
+          - condition: template
+            value_template: "{{ tn == '' }}"
+        then:
+          - stop: "No parcel in that slot"
+      - variables:
+          updated: "{% if tn in current %}{{ current | reject('eq', tn) | join(',') }}{% else %}{{ (current + [tn]) | join(',') }}{% endif %}"
+      - if:
+          - condition: template
+            value_template: "{{ updated | length > 255 }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              title: Parcels
+              message: "Too many parcels pinned — unpin one first."
+          - stop: "Pin list full"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.parcels_pinned
+        data:
+          value: "{{ updated }}"
+
+automation:
+  - id: parcels_add_from_gmail_webhook
+    alias: "Parcels - Add From Gmail (webhook)"
+    description: >-
+      Receives tracking numbers from the Gmail Apps Script and adds them to
+      17TRACK. Skips numbers already tracked. Exception-only: notifies you only
+      when the script found a shipping email it couldn't extract a number from,
+      or when adding fails. Also records the delivery estimate from the email
+      (sensor.parcel_etas).
+    mode: queued
+    max: 20
+    triggers:
+      # Called by the Apps Script. The webhook ID acts as the shared secret,
+      # so keep it in secrets.yaml and never commit it.
+      - trigger: webhook
+        webhook_id: !secret parcels_webhook_id
+        allowed_methods:
+          - POST
+        # Apps Script calls from Google's servers, not your LAN.
+        local_only: false
+    variables:
+      kind: >-
+        {{ trigger.json.type | default('add') if trigger.json is defined else 'invalid' }}
+      num: >-
+        {{ (trigger.json.tracking_number | default('', true) | string | upper |
+        regex_replace('[^A-Z0-9]', '')) if trigger.json is defined else '' }}
+      pname: >-
+        {{ (trigger.json.name | default('Parcel', true) | string)[:60] if
+        trigger.json is defined else 'Parcel' }}
+      subject: >-
+        {{ (trigger.json.subject | default('', true) | string)[:120] if trigger.json
+        is defined else '' }}
+      eta_from: >-
+        {% set v = (trigger.json.eta_from | default('', true) | string) if
+        trigger.json is defined else '' %}{{ v if v is match('^\d{4}-\d{2}-\d{2}$')
+        else '' }}
+      eta_to: >-
+        {% set v = (trigger.json.eta_to | default('', true) | string) if
+        trigger.json is defined else '' %}{{ v if v is match('^\d{4}-\d{2}-\d{2}$')
+        else eta_from }}
+    actions:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ kind == 'add' and num | length >= 8 }}"
+            sequence:
+              - alias: Record ETA from the email (also updates parcels already tracked)
+                if:
+                  - condition: template
+                    value_template: "{{ eta_from != '' }}"
+                then:
+                  - event: parcels_set_eta
+                    event_data:
+                      tracking_number: "{{ num }}"
+                      eta_from: "{{ eta_from }}"
+                      eta_to: "{{ eta_to }}"
+              - action: seventeentrack.get_packages
+                continue_on_error: true
+                data:
+                  config_entry_id: YOUR_17TRACK_CONFIG_ENTRY_ID
+                response_variable: existing
+              - if:
+                  - condition: template
+                    value_template: >-
+                      {{ existing is defined and num in (existing.packages |
+                      default([], true) | map(attribute='tracking_number') |
+                      map('upper') | list) }}
+                then:
+                  - stop: Already tracked
+              - action: seventeentrack.add_package
+                continue_on_error: true
+                data:
+                  config_entry_id: YOUR_17TRACK_CONFIG_ENTRY_ID
+                  package_friendly_name: "{{ pname }}"
+                  package_tracking_number: "{{ num }}"
+              - delay: "00:00:15"
+              - action: seventeentrack.get_packages
+                continue_on_error: true
+                data:
+                  config_entry_id: YOUR_17TRACK_CONFIG_ENTRY_ID
+                response_variable: after
+              - if:
+                  - condition: template
+                    value_template: >-
+                      {{ after is not defined or num not in (after.packages |
+                      default([], true) | map(attribute='tracking_number') |
+                      map('upper') | list) }}
+                then:
+                  - action: notify.mobile_app_your_phone
+                    data:
+                      title: "⚠️ Couldn't add parcel to 17TRACK"
+                      message: "{{ pname }} ({{ num }}) - add it manually in 17TRACK."
+                else:
+                  - event: parcels_refresh
+          - conditions:
+              - condition: template
+                value_template: "{{ kind == 'no_number' }}"
+            sequence:
+              - action: notify.mobile_app_your_phone
+                data:
+                  title: "📦 Shipping email - no tracking number found"
+                  message: "{{ pname }}: {{ subject }}"
+
+  - id: parcels_17track_delivery_alerts
+    alias: "Parcels - 17TRACK Delivery Alerts"
+    description: >-
+      Exception-only parcel alerts from 17TRACK: notifies your phone only when a
+      parcel becomes ready for pickup, is delivered, fails delivery, or raises a
+      carrier alert. In-transit progress is deliberately silent.
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: sensor.17track_ready_to_be_picked_up
+        id: ready_to_be_picked_up
+        not_from: [unavailable, unknown]
+        not_to: [unavailable, unknown]
+      - trigger: state
+        entity_id: sensor.17track_delivered
+        id: delivered
+        not_from: [unavailable, unknown]
+        not_to: [unavailable, unknown]
+      - trigger: state
+        entity_id: sensor.17track_undelivered
+        id: undelivered
+        not_from: [unavailable, unknown]
+        not_to: [unavailable, unknown]
+      - trigger: state
+        entity_id: sensor.17track_alert
+        id: alert
+        not_from: [unavailable, unknown]
+        not_to: [unavailable, unknown]
+    conditions:
+      # Count sensors: only alert when the count goes up (a parcel entered this
+      # state), not when one leaves it or is archived.
+      - condition: template
+        value_template: >-
+          {{ is_number(trigger.from_state.state) and is_number(trigger.to_state.state)
+             and trigger.to_state.state | int > trigger.from_state.state | int }}
+    actions:
+      - action: seventeentrack.get_packages
+        continue_on_error: true
+        data:
+          config_entry_id: YOUR_17TRACK_CONFIG_ENTRY_ID
+          package_state:
+            - "{{ trigger.id }}"
+        response_variable: pkgs
+      - variables:
+          titles:
+            ready_to_be_picked_up: "📦 Parcel ready for pickup"
+            delivered: "📦 Parcel delivered"
+            undelivered: "⚠️ Parcel delivery failed"
+            alert: "⚠️ Parcel alert"
+          detail: >-
+            {% set all = (pkgs.packages if pkgs is defined and pkgs.packages is defined else []) %}
+            {% set p = all | selectattr('timestamp', 'defined') | selectattr('timestamp') | sort(attribute='timestamp', reverse=true) | list %}
+            {% set p = p if p | length > 0 else all %}
+            {% if p | length > 0 %}{% set x = p[0] %}{{ x.friendly_name or x.tracking_number }}{% if x.info_text %} - {{ x.info_text }}{% endif %}{% else %}Check 17TRACK for details.{% endif %}
+      - action: notify.mobile_app_your_phone
+        data:
+          title: "{{ titles[trigger.id] }}"
+          message: "{{ detail }}"
+
+  - id: parcels_auto_unpin_finished_parcels
+    alias: "Parcels - Auto-Unpin Finished Parcels"
+    description: >-
+      Keeps input_text.parcels_pinned tidy: drops any pinned tracking number that
+      is no longer in sensor.parcels_active's active or recently_delivered lists,
+      so a delivered parcel falls off the dashboard by itself.
+    mode: queued
+    max: 5
+    triggers:
+      # No to/from, so it fires on attribute changes too, which is where the parcel list lives.
+      - trigger: state
+        entity_id: sensor.parcels_active
+      - trigger: homeassistant
+        event: start
+    conditions:
+      # Don't prune against an empty list during a restart or integration blip.
+      - condition: not
+        conditions:
+          - condition: state
+            entity_id: sensor.parcels_active
+            state: ["unavailable", "unknown"]
+    actions:
+      - variables:
+          known: >-
+            {% set a = state_attr('sensor.parcels_active','parcels') | default([], true) %}
+            {% set d = state_attr('sensor.parcels_active','recently_delivered') | default([], true) %}
+            {{ (a + d) | map(attribute='tracking_number') | map('upper') | list }}
+          pinned: "{{ states('input_text.parcels_pinned') | upper | regex_findall('[A-Z0-9]+') }}"
+      - variables:
+          kept: "{{ pinned | select('in', known) | join(',') }}"
+      # Skip when the parcel list comes back empty, so a refresh glitch can't wipe
+      # pins. Leftover pins are harmless: a dashboard only shows pins that match a
+      # known parcel.
+      - if:
+          - condition: template
+            value_template: "{{ known | count > 0 and kept != pinned | join(',') }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.parcels_pinned
+            data:
+              value: "{{ kept }}"
