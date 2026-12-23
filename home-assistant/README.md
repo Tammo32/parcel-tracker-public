@@ -12,7 +12,7 @@ Everything is in one [package](https://www.home-assistant.io/docs/configuration/
 | **Parcels - 17TRACK Delivery Alerts** (automation) | Notifies you only when a parcel becomes ready for pickup, is delivered, fails delivery, or raises a carrier alert. In-transit updates stay silent. It only fires when a 17TRACK count goes *up*, so archiving a parcel doesn't trigger anything. |
 | `sensor.parcels_active` | Count of undelivered parcels. The `parcels` attribute holds the full list, and `recently_delivered` holds anything delivered in the last 48 hours. Refreshes every 30 minutes and whenever a 17TRACK sensor changes. |
 | `sensor.parcel_etas` | Delivery estimates from the shops' emails, keyed by tracking number in the `etas` attribute and pruned after 45 days. 17TRACK doesn't know these. |
-| `input_text.parcels_pinned`, `script.parcel_toggle_pin`, `sensor.parcels_pinned_count` | Optional pinning, for showing chosen parcels on a dashboard. The script takes the parcel's position in the list, which suits Mushroom cards. |
+| `input_text.parcels_pinned`, `script.parcel_toggle_pin`, `sensor.parcels_pinned_count` | Optional pinning, for showing chosen parcels on a dashboard. The script takes the parcel's position in the list (`slot`), which suits Mushroom cards. Set `source: recently_delivered` to pin or unpin from the delivered list; it defaults to `parcels` (in transit). |
 | **Parcels - Auto-Unpin Finished Parcels** (automation) | Removes pins for parcels that have left the list, so delivered parcels drop off on their own. It never prunes against an empty list, so a refresh glitch can't wipe your pins. |
 
 Dashboards aren't included. Build cards from `sensor.parcels_active` and `sensor.parcel_etas` to suit your own setup.

@@ -112,26 +112,39 @@ script:
   parcel_toggle_pin:
     alias: "Parcels - Toggle Pin"
     description: >-
-      Pins or unpins a parcel on a dashboard. Takes the parcel's position in
-      sensor.parcels_active, because Mushroom card actions can't template data.
+      Pins or unpins a parcel on a dashboard. Takes the parcel's position in one of
+      sensor.parcels_active's lists (in-transit 'parcels' by default, or
+      'recently_delivered' so delivered parcels can be unpinned too), because
+      Mushroom card actions can't template data.
     icon: mdi:pin
     mode: queued
     max: 10
     fields:
       slot:
         name: Slot
-        description: Index of the parcel in sensor.parcels_active's parcels list (0-based)
+        description: Index of the parcel in the chosen sensor.parcels_active list (0-based)
         required: true
         selector:
           number:
             min: 0
             max: 19
             mode: box
+      source:
+        name: List
+        description: "Which sensor.parcels_active list the slot refers to: 'parcels' (in transit) or 'recently_delivered'"
+        required: false
+        default: parcels
+        selector:
+          select:
+            options:
+              - parcels
+              - recently_delivered
     sequence:
       - variables:
           current: "{{ states('input_text.parcels_pinned') | replace(' ', '') | upper | regex_findall('[A-Z0-9]+') }}"
           tn: >-
-            {% set ps = state_attr('sensor.parcels_active','parcels') | default([], true) %}
+            {% set key = 'recently_delivered' if (source | default('parcels')) == 'recently_delivered' else 'parcels' %}
+            {% set ps = state_attr('sensor.parcels_active', key) | default([], true) %}
             {% set i = slot | int(-1) %}
             {{ (ps[i].tracking_number | upper) if 0 <= i < ps | count else '' }}
       # The parcel list changed between render and tap.
