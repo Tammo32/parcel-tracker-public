@@ -53,7 +53,7 @@ const URL_PATTERNS = [
 // Text patterns (checked against subject + plain body).
 const TEXT_PATTERNS = [
   /track(?:ing)?\s*advice\s*article\s+([A-Z0-9]{8,40})/i,
-  /tracking\s*(?:number|no\.?|#|id|code|ref(?:erence)?)\s*(?:is)?\s*[:#\-|]*\s*\[?\s*([A-Z0-9][A-Z0-9\-]{6,39})/i,
+  /tracking\s*(?:number|no\.?|#|id|code|ref(?:erence)?)\s*(?:is)?\s*[:#\-|*]*\s*[\[*]*\s*([A-Z0-9][A-Z0-9\-]{6,39})/i,
   /consignment\s*(?:number|no\.?|#)?\s*[:#\-|]*\s*([A-Z0-9][A-Z0-9\-]{6,39})/i,
   /tracking number[^.\n|]{0,30}?\bis\s+([A-Z0-9]{8,40})\b/i,
   /tracking number\s*\|[\s\S]{0,80}?\[\s*([A-Z0-9]{8,40})\s*\]/i,
